@@ -1,5 +1,7 @@
 """Tests for the OVHcloud AI Endpoints integration setup."""
 
+import asyncio
+from datetime import timedelta
 import subprocess
 import sys
 from unittest.mock import AsyncMock
@@ -7,13 +9,16 @@ from unittest.mock import AsyncMock
 import httpx2
 from openai import AuthenticationError, BadRequestError, OpenAIError
 import pytest
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+import respx
 
-from homeassistant.components.ovhcloud_ai_endpoints.const import DOMAIN
+from homeassistant.components import conversation
+from homeassistant.components.ovhcloud_ai_endpoints.const import BASE_URL, DOMAIN
 from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.const import CONF_API_KEY, CONF_MODEL, CONF_PROMPT
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.helpers import device_registry as dr, entity_registry as er, intent
+from homeassistant.util import dt as dt_util
 
 from . import setup_integration
 
@@ -32,6 +37,47 @@ async def test_setup_unload(
     assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
     await hass.async_block_till_done()
     assert mock_config_entry.state is ConfigEntryState.NOT_LOADED
+
+
+@respx.mock
+async def test_stalled_endpoint(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry
+) -> None:
+    """Test a stalled endpoint fails the turn after two bounded attempts."""
+    # The API key check treats a 400 as a valid key
+    route = respx.post(f"{BASE_URL}/chat/completions").respond(400)
+    mock_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+
+    first_attempt = asyncio.Event()
+
+    def stall(request: httpx2.Request) -> httpx2.Response:
+        first_attempt.set()
+        raise httpx2.ReadTimeout("stalled", request=request)
+
+    route.reset()
+    route.mock(side_effect=stall)
+    task = hass.async_create_task(
+        conversation.async_converse(
+            hass,
+            "hello",
+            None,
+            Context(),
+            agent_id="conversation.meta_llama_3_3_70b_instruct",
+        )
+    )
+    await first_attempt.wait()
+    # Skip the wait before the client retries
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=10))
+    result = await task
+
+    assert result.response.response_type is intent.IntentResponseType.ERROR
+    assert [call.request.extensions["timeout"] for call in route.calls] == [
+        {"connect": 5.0, "read": 60.0, "write": 60.0, "pool": 60.0},
+        {"connect": 5.0, "read": 60.0, "write": 60.0, "pool": 60.0},
+    ]
 
 
 @pytest.mark.parametrize(
