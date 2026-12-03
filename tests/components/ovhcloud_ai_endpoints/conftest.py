@@ -6,6 +6,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from openai.types import CompletionUsage, Model
+from openai.types.audio import Transcription
 from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
 import pytest
@@ -71,6 +72,36 @@ def mock_config_entry(
     )
 
 
+@pytest.fixture
+def stt_subentry_data() -> dict[str, Any]:
+    """Mock speech-to-text subentry data."""
+    return {CONF_MODEL: "whisper-large-v3-turbo"}
+
+
+@pytest.fixture
+def mock_stt_config_entry(
+    hass: HomeAssistant,
+    stt_subentry_data: dict[str, Any],
+) -> MockConfigEntry:
+    """Mock a config entry with a speech-to-text subentry."""
+    return MockConfigEntry(
+        title="OVHcloud AI Endpoints",
+        domain=DOMAIN,
+        data={
+            CONF_API_KEY: "bla",
+        },
+        subentries_data=[
+            ConfigSubentryData(
+                data=stt_subentry_data,
+                subentry_id="STTSTT",
+                subentry_type="stt",
+                title="whisper-large-v3-turbo",
+                unique_id=None,
+            ),
+        ],
+    )
+
+
 async def _build_models(hass: HomeAssistant) -> list[Model]:
     """Load mocked models from the fixture file."""
     raw = await async_load_fixture(hass, "models.json", DOMAIN)
@@ -115,6 +146,9 @@ async def mock_openai_client(hass: HomeAssistant) -> AsyncGenerator[AsyncMock]:
                     completion_tokens=9, prompt_tokens=8, total_tokens=17
                 ),
             )
+        )
+        client.audio.transcriptions.create = AsyncMock(
+            return_value=Transcription(text=" Allume la lumière de la cuisine.")
         )
         yield client
 
